@@ -13,10 +13,6 @@ namespace TelegramBotFramework.Strategies.Tests;
 /// </summary>
 public interface IInMemoryRateLimitingStrategyTests
 {
-    void IsRequestAllowed_RequestsAtWindowBoundaryAreExpired();
-    void IsRequestAllowed_RequestsInsideWindowAreNotExpired();
-    void IsRequestAllowed_RequestsOutsideWindowAreExpired();
-    void GetRemainingRequests_HandlesBoundaryConditionsCorrectly();
     Task IsActionAllowedAsync_HandlesBoundaryConditionsCorrectly();
     void IsRequestAllowed_DifferentIdentifiersLimitedIndependently();
 }
