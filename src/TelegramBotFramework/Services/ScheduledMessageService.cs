@@ -19,9 +19,16 @@ public sealed class ScheduledMessageService : IScheduledMessageService
     private readonly ILogger<ScheduledMessageService> _logger;
     private readonly Dictionary<string, ScheduledMessage> _scheduledMessages = new();
     private readonly Dictionary<string, System.Threading.Timer> _timers = new();
+    private readonly Dictionary<string, DateTimeOffset> _completedAt = new();
     private readonly object _lockObj = new();
     private readonly TimeSpan _defaultRetryDelay;
     private readonly int _maxRetryAttempts = 3;
+
+    // System.Threading.Timer rejects due times above uint.MaxValue - 1 ms (about 49.7 days).
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    // How long a sent, cancelled or permanently failed message stays queryable before it is pruned.
+    private static readonly TimeSpan CompletedMessageRetention = TimeSpan.FromHours(1);
 
     public ScheduledMessageService(
         ITelegramApiClient telegramApiClient,
@@ -44,8 +51,13 @@ public sealed class ScheduledMessageService : IScheduledMessageService
         if (sendAt <= DateTimeOffset.UtcNow)
             throw new ArgumentException("Send time must be in the future", nameof(sendAt));
 
-        var messageId = Guid.NewGuid().ToString();
         var delay = sendAt - DateTimeOffset.UtcNow;
+        if (delay > MaxTimerDelay)
+            throw new ArgumentException($"Send time exceeds the maximum timer delay of {MaxTimerDelay.TotalDays:F2} days", nameof(sendAt));
+
+        PruneCompletedMessages(DateTimeOffset.UtcNow);
+
+        var messageId = Guid.NewGuid().ToString();
 
         var scheduledMessage = new ScheduledMessage
         {
@@ -58,69 +70,33 @@ public sealed class ScheduledMessageService : IScheduledMessageService
             AttemptCount = 0
         };
 
+        // Create the timer with an infinite due time and register it before starting it,
+        // so a callback that fires immediately always finds its entry in _timers.
+        var timer = new System.Threading.Timer(async _ => await SendScheduledMessageAsync(messageId).ConfigureAwait(false),
+            null, Timeout.Infinite, Timeout.Infinite);
+
         lock (_lockObj)
         {
             _scheduledMessages[messageId] = scheduledMessage;
+            _timers[messageId] = timer;
+            timer.Change(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, Timeout.InfiniteTimeSpan);
         }
 
         _logger.LogInformation("Scheduled message created: {MessageId} for chat {ChatId} at {ScheduledTime}",
             messageId, chatId, sendAt);
-
-        // Schedule the timer
-        var timer = new System.Threading.Timer(async _ => await SendScheduledMessageAsync(messageId, cancellationToken).ConfigureAwait(false),
-            null, delay, Timeout.InfiniteTimeSpan);
-
-        lock (_lockObj)
-        {
-            _timers[messageId] = timer;
-        }
 
         return messageId;
     }
 
     public async Task<string> ScheduleMessageAsync(long chatId, string text, TimeSpan delay, CancellationToken cancellationToken = default)
     {
-        if (chatId <= 0)
-            throw new ArgumentException("Chat ID must be positive", nameof(chatId));
-
-        if (string.IsNullOrWhiteSpace(text))
-            throw new ArgumentException("Message text cannot be empty", nameof(text));
-
         if (delay <= TimeSpan.Zero)
             throw new ArgumentException("Delay must be positive", nameof(delay));
 
-        var messageId = Guid.NewGuid().ToString();
-        var sendAt = DateTimeOffset.UtcNow.Add(delay);
+        if (delay > MaxTimerDelay)
+            throw new ArgumentException($"Delay must not exceed {MaxTimerDelay.TotalDays:F2} days", nameof(delay));
 
-        var scheduledMessage = new ScheduledMessage
-        {
-            Id = messageId,
-            ChatId = chatId,
-            Text = text,
-            ScheduledTime = sendAt,
-            CreatedAt = DateTimeOffset.UtcNow,
-            NextAttemptTime = sendAt,
-            AttemptCount = 0
-        };
-
-        lock (_lockObj)
-        {
-            _scheduledMessages[messageId] = scheduledMessage;
-        }
-
-        _logger.LogInformation("Scheduled message created: {MessageId} for chat {ChatId} in {Delay}ms",
-            messageId, chatId, delay.TotalMilliseconds);
-
-        // Schedule the timer
-        var timer = new System.Threading.Timer(async _ => await SendScheduledMessageAsync(messageId, cancellationToken).ConfigureAwait(false),
-            null, delay, Timeout.InfiniteTimeSpan);
-
-        lock (_lockObj)
-        {
-            _timers[messageId] = timer;
-        }
-
-        return messageId;
+        return await ScheduleMessageAsync(chatId, text, DateTimeOffset.UtcNow.Add(delay), cancellationToken).ConfigureAwait(false);
     }
 
     public bool CancelScheduledMessage(string messageId)
@@ -140,6 +116,7 @@ public sealed class ScheduledMessageService : IScheduledMessageService
 
                 message.IsCancelled = true;
                 _scheduledMessages[messageId] = message;
+                _completedAt[messageId] = DateTimeOffset.UtcNow;
 
                 _logger.LogInformation("Cancelled scheduled message: {MessageId}", messageId);
                 return true;
@@ -182,7 +159,37 @@ public sealed class ScheduledMessageService : IScheduledMessageService
         }
     }
 
-    private async Task SendScheduledMessageAsync(string messageId, CancellationToken cancellationToken)
+    // Number of timers currently tracked; used by tests to verify that fired timers are released.
+    internal int PendingTimerCount
+    {
+        get
+        {
+            lock (_lockObj)
+            {
+                return _timers.Count;
+            }
+        }
+    }
+
+    // Removes sent, cancelled and permanently failed messages whose retention window has elapsed.
+    internal void PruneCompletedMessages(DateTimeOffset now)
+    {
+        lock (_lockObj)
+        {
+            var expired = _completedAt
+                .Where(entry => now - entry.Value >= CompletedMessageRetention)
+                .Select(entry => entry.Key)
+                .ToList();
+
+            foreach (var messageId in expired)
+            {
+                _completedAt.Remove(messageId);
+                _scheduledMessages.Remove(messageId);
+            }
+        }
+    }
+
+    private async Task SendScheduledMessageAsync(string messageId)
     {
         ScheduledMessage? message = null;
         System.Threading.Timer? timer = null;
@@ -191,6 +198,13 @@ public sealed class ScheduledMessageService : IScheduledMessageService
         {
             lock (_lockObj)
             {
+                // Release this message's timer on every path, including cancelled and already-sent,
+                // so a fired timer is never left in _timers.
+                if (_timers.TryGetValue(messageId, out timer))
+                {
+                    _timers.Remove(messageId);
+                }
+
                 if (!_scheduledMessages.TryGetValue(messageId, out message) || message.IsCancelled)
                 {
                     _logger.LogDebug("Scheduled message {MessageId} was cancelled or not found", messageId);
@@ -201,12 +215,6 @@ public sealed class ScheduledMessageService : IScheduledMessageService
                 {
                     _logger.LogDebug("Scheduled message {MessageId} was already sent", messageId);
                     return;
-                }
-
-                // Get the timer for this message
-                if (_timers.TryGetValue(messageId, out timer))
-                {
-                    _timers.Remove(messageId);
                 }
             }
 
@@ -228,6 +236,7 @@ public sealed class ScheduledMessageService : IScheduledMessageService
                         updatedMessage.IsSent = true;
                         updatedMessage.SentAt = DateTimeOffset.UtcNow;
                         _scheduledMessages[messageId] = updatedMessage;
+                        _completedAt[messageId] = DateTimeOffset.UtcNow;
                     }
                 }
 
@@ -261,6 +270,11 @@ public sealed class ScheduledMessageService : IScheduledMessageService
                 }
                 else
                 {
+                    lock (_lockObj)
+                    {
+                        _completedAt[messageId] = DateTimeOffset.UtcNow;
+                    }
+
                     _logger.LogError("Max retry attempts ({MaxAttempts}) exceeded for message {MessageId}",
                         _maxRetryAttempts, messageId);
                 }
@@ -290,6 +304,7 @@ public sealed class ScheduledMessageService : IScheduledMessageService
                     updatedMessage.ErrorMessage = "Max retry attempts exceeded";
                     _scheduledMessages[messageId] = updatedMessage;
                 }
+                _completedAt[messageId] = DateTimeOffset.UtcNow;
             }
             _logger.LogError("Max retry attempts ({MaxAttempts}) exceeded for message {MessageId}",
                 _maxRetryAttempts, messageId);
@@ -299,8 +314,8 @@ public sealed class ScheduledMessageService : IScheduledMessageService
     private void ScheduleRetry(string messageId, ScheduledMessage message)
     {
         var retryDelay = _defaultRetryDelay;
-        var retryTimer = new System.Threading.Timer(async _ => await SendScheduledMessageAsync(messageId, CancellationToken.None).ConfigureAwait(false),
-            null, retryDelay, Timeout.InfiniteTimeSpan);
+        var retryTimer = new System.Threading.Timer(async _ => await SendScheduledMessageAsync(messageId).ConfigureAwait(false),
+            null, Timeout.Infinite, Timeout.Infinite);
 
         lock (_lockObj)
         {
@@ -309,6 +324,7 @@ public sealed class ScheduledMessageService : IScheduledMessageService
                 _timers[messageId].Dispose();
             }
             _timers[messageId] = retryTimer;
+            retryTimer.Change(retryDelay, Timeout.InfiniteTimeSpan);
         }
 
         _logger.LogInformation("Scheduled retry for message {MessageId} in {RetryDelay}ms (attempt {AttemptCount}/{MaxAttempts})",
@@ -325,6 +341,7 @@ public sealed class ScheduledMessageService : IScheduledMessageService
             }
             _timers.Clear();
             _scheduledMessages.Clear();
+            _completedAt.Clear();
         }
     }
 }

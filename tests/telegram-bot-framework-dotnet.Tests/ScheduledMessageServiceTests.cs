@@ -406,6 +406,86 @@ public sealed class ScheduledMessageServiceTests : IDisposable, IScheduledMessag
     }
 
     [Fact]
+    public async Task ScheduleMessageAsync_DelayBeyondTimerLimit_ThrowsArgumentException()
+    {
+        // Arrange
+        var chatId = 12345L;
+        var text = "Too far away";
+        var delay = TimeSpan.FromDays(50);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.ScheduleMessageAsync(chatId, text, delay, _cts.Token));
+    }
+
+    [Fact]
+    public async Task ScheduleMessageAsync_SendAtBeyondTimerLimit_ThrowsArgumentException()
+    {
+        // Arrange
+        var chatId = 12345L;
+        var text = "Too far away";
+        var sendAt = DateTimeOffset.UtcNow.AddDays(50);
+
+        // Act & Assert
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.ScheduleMessageAsync(chatId, text, sendAt, _cts.Token));
+    }
+
+    [Fact]
+    public async Task SendScheduledMessageAsync_ImmediateDelivery_LeavesNoTimerBehind()
+    {
+        // Arrange
+        var chatId = 12345L;
+        var text = "Immediate message";
+
+        _mockTelegramApiClient
+            .Setup(x => x.SendMessageAsync(chatId, text))
+            .ReturnsAsync(ApiResult<bool>.Ok(true));
+
+        // Act
+        var messageId = await _service.ScheduleMessageAsync(chatId, text, TimeSpan.FromMilliseconds(1), _cts.Token);
+        await WaitUntilAsync(() => _service.GetScheduledMessage(messageId)?.IsSent == true);
+
+        // Assert
+        Assert.Equal(0, _service.PendingTimerCount);
+    }
+
+    [Fact]
+    public async Task SendScheduledMessageAsync_SentMessage_IsPrunedAfterRetentionWindow()
+    {
+        // Arrange
+        var chatId = 12345L;
+        var text = "Prune me";
+
+        _mockTelegramApiClient
+            .Setup(x => x.SendMessageAsync(chatId, text))
+            .ReturnsAsync(ApiResult<bool>.Ok(true));
+
+        var messageId = await _service.ScheduleMessageAsync(chatId, text, TimeSpan.FromMilliseconds(1), _cts.Token);
+        await WaitUntilAsync(() => _service.GetScheduledMessage(messageId)?.IsSent == true);
+
+        // Act & Assert: still queryable inside the retention window
+        _service.PruneCompletedMessages(DateTimeOffset.UtcNow);
+        Assert.NotNull(_service.GetScheduledMessage(messageId));
+
+        // Act & Assert: removed once the retention window has elapsed
+        _service.PruneCompletedMessages(DateTimeOffset.UtcNow.AddDays(1));
+        Assert.Null(_service.GetScheduledMessage(messageId));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            if (DateTimeOffset.UtcNow > deadline)
+                throw new TimeoutException("Condition was not met within 5 seconds");
+
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+    }
+
+    [Fact]
     public void Dispose_CleansUpResources()
     {
         // Arrange
