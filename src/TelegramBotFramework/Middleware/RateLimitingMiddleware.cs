@@ -63,8 +63,11 @@ public sealed class RateLimitingMiddleware : IBotMiddleware
         var limit = _configuration.RateLimitPerMinute;
         var interval = TimeSpan.FromMinutes(1);
 
-        var allowed = await _rateLimitingStrategy.IsActionAllowedAsync(key, limit, interval, cancellationToken)
-            .ConfigureAwait(false);
+        // Strategies that expose the limit/interval-aware method get the configured values; others use the
+        // extension fallback, which ignores them.
+        var allowed = _rateLimitingStrategy is IInMemoryRateLimitingStrategy inMemoryStrategy
+            ? await inMemoryStrategy.IsActionAllowedAsync(key, limit, interval, cancellationToken).ConfigureAwait(false)
+            : await _rateLimitingStrategy.IsActionAllowedAsync(key, limit, interval, cancellationToken).ConfigureAwait(false);
 
         if (!allowed)
         {

@@ -70,4 +70,62 @@ public sealed class InMemoryRateLimitingStrategyTests : IInMemoryRateLimitingStr
             strategy.IsRequestAllowed(identifier2).Should().BeTrue();
         }
     }
+
+    /// <summary>
+    /// Tests that a configured limit of two allows two calls and blocks the third.
+    /// </summary>
+    [Fact]
+    public async Task IsActionAllowedAsync_ConfiguredLimitOfTwo_BlocksThirdCall()
+    {
+        // Arrange
+        var strategy = new InMemoryRateLimitingStrategy();
+        var key = InMemoryRateLimitingStrategyTestsConstants.FirstUserIdentifier;
+        var interval = InMemoryRateLimitingStrategyTestsConstants.DefaultInterval;
+
+        // Act & Assert
+        (await strategy.IsActionAllowedAsync(key, 2, interval)).Should().BeTrue();
+        (await strategy.IsActionAllowedAsync(key, 2, interval)).Should().BeTrue();
+        (await strategy.IsActionAllowedAsync(key, 2, interval)).Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that two strategy instances keep their request state separate.
+    /// </summary>
+    [Fact]
+    public async Task IsActionAllowedAsync_SeparateInstances_DoNotShareState()
+    {
+        // Arrange
+        var first = new InMemoryRateLimitingStrategy();
+        var second = new InMemoryRateLimitingStrategy();
+        var key = InMemoryRateLimitingStrategyTestsConstants.FirstUserIdentifier;
+        var interval = InMemoryRateLimitingStrategyTestsConstants.DefaultInterval;
+
+        // Act & Assert
+        (await first.IsActionAllowedAsync(key, 1, interval)).Should().BeTrue();
+        (await first.IsActionAllowedAsync(key, 1, interval)).Should().BeFalse();
+        (await second.IsActionAllowedAsync(key, 1, interval)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Tests that an identifier whose window has expired is removed once a later call sweeps the strategy.
+    /// </summary>
+    [Fact]
+    public async Task IsActionAllowedAsync_ExpiredIdentifier_IsEvictedOnNextSweep()
+    {
+        // Arrange
+        var strategy = new InMemoryRateLimitingStrategy();
+        var interval = TimeSpan.FromMilliseconds(InMemoryRateLimitingStrategyTestsConstants.ShortWindowInMilliseconds);
+        (await strategy.IsActionAllowedAsync(InMemoryRateLimitingStrategyTestsConstants.ExpiringIdentifier, 1, interval))
+            .Should().BeTrue();
+        strategy.TrackedIdentifierCount.Should().Be(1);
+
+        await Task.Delay(TimeSpan.FromMilliseconds(InMemoryRateLimitingStrategyTestsConstants.WaitAfterShortWindowInMilliseconds));
+
+        // Act
+        (await strategy.IsActionAllowedAsync(InMemoryRateLimitingStrategyTestsConstants.OtherExpiringIdentifier, 1, interval))
+            .Should().BeTrue();
+
+        // Assert
+        strategy.TrackedIdentifierCount.Should().Be(1);
+    }
 }

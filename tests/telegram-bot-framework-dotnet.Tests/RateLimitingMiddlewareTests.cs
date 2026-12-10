@@ -501,6 +501,53 @@ public sealed class RateLimitingMiddlewareTests : IRateLimitingMiddlewareTests
     }
 
     /// <summary>
+    /// Tests that the configured RateLimitPerMinute is honored by an in-memory strategy: the third call is blocked.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_WhenRateLimitPerMinuteIsTwo_BlocksThirdCall()
+    {
+        // Arrange
+        var configuration = new BotConfiguration
+        {
+            EnableRateLimiting = true,
+            RateLimitPerMinute = 2,
+            AdminIds = new List<long> { 999 }
+        };
+        var middleware = new RateLimitingMiddleware(
+            _commandServiceMock.Object,
+            configuration,
+            new InMemoryRateLimitingStrategy(),
+            _loggerMock.Object
+        );
+
+        var nextCalls = 0;
+        Task<ExecutionContext> Next(ExecutionContext ctx)
+        {
+            nextCalls++;
+            return Task.FromResult(ctx);
+        }
+
+        // Act
+        var first = await middleware.ProcessAsync(CreateUserContext(123), Next, CancellationToken.None);
+        var second = await middleware.ProcessAsync(CreateUserContext(123), Next, CancellationToken.None);
+        var third = await middleware.ProcessAsync(CreateUserContext(123), Next, CancellationToken.None);
+
+        // Assert
+        nextCalls.Should().Be(2);
+        first.Errors.Should().BeEmpty();
+        second.Errors.Should().BeEmpty();
+        third.Errors.Should().ContainSingle(e => e.Contains("Rate limit exceeded"));
+    }
+
+    private static ExecutionContext CreateUserContext(long userId) => new()
+    {
+        UserId = userId,
+        ChatId = 456,
+        User = new BotUser { TelegramId = userId, FirstName = "User" },
+        IsValid = true
+    };
+
+    /// <summary>
     /// Tests middleware priority.
     /// </summary>
     [Fact]

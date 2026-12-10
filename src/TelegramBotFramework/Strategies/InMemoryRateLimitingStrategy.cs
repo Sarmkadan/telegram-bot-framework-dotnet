@@ -16,7 +16,13 @@ namespace TelegramBotFramework.Strategies;
 public sealed class InMemoryRateLimitingStrategy : IRateLimitingStrategy, IInMemoryRateLimitingStrategy
 {
     private readonly ConcurrentDictionary<string, ConcurrentQueue<DateTime>> _requests = new();
-    private static readonly object _lock = new();
+    private readonly object _lock = new();
+    private DateTime _lastSweep = DateTime.MinValue;
+
+    /// <summary>
+    /// Gets the number of identifiers currently tracked. Used by tests to observe eviction.
+    /// </summary>
+    internal int TrackedIdentifierCount => _requests.Count;
 
     /// <inheritdoc/>
     public bool IsRequestAllowed(string identifier)
@@ -26,12 +32,12 @@ public sealed class InMemoryRateLimitingStrategy : IRateLimitingStrategy, IInMem
         lock (_lock)
         {
             var now = DateTime.UtcNow;
+            var window = TimeSpan.FromMinutes(1);
+            SweepExpired(now, window);
+            PruneIdentifier(identifier, now - window);
             var queue = _requests.GetOrAdd(identifier, _ => new ConcurrentQueue<DateTime>());
 
             // Default window: 1 minute, default limit: 30
-            while (queue.TryPeek(out var oldest) && oldest <= now - TimeSpan.FromMinutes(1))
-                queue.TryDequeue(out _);
-
             if (queue.Count < 30)
             {
                 queue.Enqueue(now);
@@ -49,12 +55,9 @@ public sealed class InMemoryRateLimitingStrategy : IRateLimitingStrategy, IInMem
 
         lock (_lock)
         {
-            var now = DateTime.UtcNow;
+            PruneIdentifier(identifier, DateTime.UtcNow - TimeSpan.FromMinutes(1));
             if (!_requests.TryGetValue(identifier, out var queue))
                 return 30;
-
-            while (queue.TryPeek(out var oldest) && oldest <= now - TimeSpan.FromMinutes(1))
-                queue.TryDequeue(out _);
 
             return Math.Max(0, 30 - queue.Count);
         }
@@ -70,10 +73,9 @@ public sealed class InMemoryRateLimitingStrategy : IRateLimitingStrategy, IInMem
         lock (_lock)
         {
             var now = DateTime.UtcNow;
+            SweepExpired(now, interval);
+            PruneIdentifier(key, now - interval);
             var queue = _requests.GetOrAdd(key, _ => new ConcurrentQueue<DateTime>());
-
-            while (queue.TryPeek(out var oldestRequest) && oldestRequest <= now - interval)
-                queue.TryDequeue(out _);
 
             if (queue.Count < limit)
             {
@@ -81,7 +83,38 @@ public sealed class InMemoryRateLimitingStrategy : IRateLimitingStrategy, IInMem
                 return Task.FromResult(true);
             }
 
+            PruneIdentifier(key, now - interval);
             return Task.FromResult(false);
         }
+    }
+
+    /// <summary>
+    /// Drops timestamps at or before <paramref name="cutoff"/> and removes the identifier if its queue is empty.
+    /// Must be called while holding <c>_lock</c>.
+    /// </summary>
+    private void PruneIdentifier(string identifier, DateTime cutoff)
+    {
+        if (!_requests.TryGetValue(identifier, out var queue))
+            return;
+
+        while (queue.TryPeek(out var oldest) && oldest <= cutoff)
+            queue.TryDequeue(out _);
+
+        if (queue.IsEmpty)
+            _requests.TryRemove(identifier, out _);
+    }
+
+    /// <summary>
+    /// Evicts every identifier whose timestamps all fall outside <paramref name="window"/>. Runs at most once per
+    /// window so idle identifiers do not accumulate. Must be called while holding <c>_lock</c>.
+    /// </summary>
+    private void SweepExpired(DateTime now, TimeSpan window)
+    {
+        if (now - _lastSweep < window)
+            return;
+
+        _lastSweep = now;
+        foreach (var identifier in _requests.Keys)
+            PruneIdentifier(identifier, now - window);
     }
 }

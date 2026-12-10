@@ -25,5 +25,6 @@ public interface IRateLimitingMiddlewareTests
     Task ProcessAsync_DifferentUsersLimitedIndependently();
     Task ProcessAsync_WithTokenBucketStrategy_WorksCorrectly();
     Task ProcessAsync_WithSlidingWindowStrategy_WorksCorrectly();
+    Task ProcessAsync_WhenRateLimitPerMinuteIsTwo_BlocksThirdCall();
     void Priority_ReturnsCorrectValue();
 }

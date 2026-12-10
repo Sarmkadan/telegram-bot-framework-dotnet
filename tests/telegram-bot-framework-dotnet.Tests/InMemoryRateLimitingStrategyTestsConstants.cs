@@ -51,4 +51,17 @@ internal static class InMemoryRateLimitingStrategyTestsConstants
 
     public static readonly TimeSpan JustOutsideWindow =
         TimeSpan.FromSeconds(JustOutsideWindowInSeconds);
+
+    public const string ExpiringIdentifier = "expiring-user";
+    public const string OtherExpiringIdentifier = "other-user";
+
+    /// <summary>
+    /// Short window in milliseconds used to observe expiry without slow tests.
+    /// </summary>
+    public const int ShortWindowInMilliseconds = 100;
+
+    /// <summary>
+    /// Wait in milliseconds that is longer than <see cref="ShortWindowInMilliseconds"/>.
+    /// </summary>
+    public const int WaitAfterShortWindowInMilliseconds = 150;
 }
