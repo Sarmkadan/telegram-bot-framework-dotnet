@@ -22,6 +22,17 @@ internal static class FileConversationStateStoreConstants
     public const string StateFileSearchPattern = "*" + StateFileExtension;
 
     /// <summary>
+    /// Extension appended to the state file name while it is being written. The temporary file
+    /// is renamed over the real state file once the write has been flushed to disk.
+    /// </summary>
+    public const string StateTempFileExtension = ".tmp";
+
+    /// <summary>
+    /// Buffer size, in bytes, used when writing a state file.
+    /// </summary>
+    public const int StateFileBufferSize = 4096;
+
+    /// <summary>
     /// Error message raised when the configured state directory path is empty.
     /// </summary>
     public const string DirectoryPathEmptyError = "Directory path cannot be empty.";

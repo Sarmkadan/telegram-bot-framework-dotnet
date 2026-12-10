@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -67,11 +68,12 @@ public sealed class FileConversationStateStore : IConversationStateStore, IFileC
         ArgumentNullException.ThrowIfNull(state);
 
         var path = GetFilePath(state.UserId);
+        var tempPath = GetTempFilePath(state.UserId);
         await _fileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var json = JsonSerializer.Serialize(state, SerializerOptions);
-            await File.WriteAllTextAsync(path, json, cancellationToken).ConfigureAwait(false);
+            await WriteFileAtomicallyAsync(tempPath, path, json, cancellationToken).ConfigureAwait(false);
             _logger.LogDebug("Persisted flow state for UserId {UserId} to {Path}", state.UserId, path);
         }
         catch (Exception ex)
@@ -81,6 +83,7 @@ public sealed class FileConversationStateStore : IConversationStateStore, IFileC
         }
         finally
         {
+            TryDeleteFile(tempPath);
             _fileLock.Release();
         }
     }
@@ -89,12 +92,12 @@ public sealed class FileConversationStateStore : IConversationStateStore, IFileC
     public async Task<UserFlowState?> LoadStateAsync(long userId, CancellationToken cancellationToken = default)
     {
         var path = GetFilePath(userId);
-        if (!File.Exists(path))
-            return null;
-
         await _fileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!File.Exists(path))
+                return null;
+
             var json  = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
             var state = JsonSerializer.Deserialize<UserFlowState>(json, SerializerOptions);
             _logger.LogDebug("Loaded flow state for UserId {UserId} from {Path}", userId, path);
@@ -121,12 +124,12 @@ public sealed class FileConversationStateStore : IConversationStateStore, IFileC
     public async Task DeleteStateAsync(long userId, CancellationToken cancellationToken = default)
     {
         var path = GetFilePath(userId);
-        if (!File.Exists(path))
-            return;
-
         await _fileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!File.Exists(path))
+                return;
+
             File.Delete(path);
             _logger.LogDebug("Deleted flow state file for UserId {UserId}", userId);
         }
@@ -162,6 +165,36 @@ public sealed class FileConversationStateStore : IConversationStateStore, IFileC
 
     public string GetFilePath(long userId) =>
         Path.Combine(_directory, $"{userId}{FileConversationStateStoreConstants.StateFileExtension}");
+
+    private string GetTempFilePath(long userId) =>
+        GetFilePath(userId) + FileConversationStateStoreConstants.StateTempFileExtension;
+
+    /// <summary>
+    /// Writes <paramref name="json"/> to <paramref name="tempPath"/>, flushes it to disk and then
+    /// moves it over <paramref name="path"/>, so the target is either the old or the new content.
+    /// </summary>
+    private static async Task WriteFileAtomicallyAsync(
+        string tempPath,
+        string path,
+        string json,
+        CancellationToken cancellationToken)
+    {
+        var bytes = Encoding.UTF8.GetBytes(json);
+        await using (var stream = new FileStream(
+            tempPath,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.None,
+            FileConversationStateStoreConstants.StateFileBufferSize,
+            useAsync: true))
+        {
+            await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            stream.Flush(flushToDisk: true);
+        }
+
+        File.Move(tempPath, path, overwrite: true);
+    }
 
     private static void TryDeleteFile(string path)
     {

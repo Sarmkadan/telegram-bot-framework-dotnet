@@ -456,6 +456,138 @@ public sealed class FileConversationStateStoreTests : IDisposable, IFileConversa
     }
 
     /// <summary>
+    /// Tests that a save cancelled before it writes leaves the previously saved state readable
+    /// and does not leave a temporary file behind.
+    /// </summary>
+    [Fact]
+    public async Task SaveStateAsync_Cancelled_LeavesPreviousStateReadable()
+    {
+        _logger.LogInformation("Testing cancelled SaveStateAsync for user {UserId}", 44444L);
+        try
+        {
+            // Arrange
+            const long userId = 44444L;
+            await _store.SaveStateAsync(CreateState(userId, "step_1", FlowStateStatus.Active));
+            var tempPath = Path.Combine(_tempDirectory, $"{userId}{FileConversationStateStoreTestsConstants.JsonTempFileExtension}");
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            // Act
+            Func<Task> act = () => _store.SaveStateAsync(CreateState(userId, "step_2", FlowStateStatus.Active), cts.Token);
+
+            // Assert
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            var loadedState = await _store.LoadStateAsync(userId);
+            loadedState.Should().NotBeNull("the previously saved state must survive a cancelled save");
+            loadedState!.CurrentStepId.Should().Be("step_1");
+            File.Exists(tempPath).Should().BeFalse("a cancelled save must not leave a temporary file behind");
+
+            _logger.LogInformation("Cancelled SaveStateAsync left previous state readable for user {UserId}", userId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error occurred during cancelled SaveStateAsync test for user {UserId}", 44444L);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Tests that a stale temporary file left by an interrupted save is ignored by LoadAllActiveStatesAsync
+    /// and is not deleted.
+    /// </summary>
+    [Fact]
+    public async Task LoadAllActiveStatesAsync_StaleTempFile_IsIgnored()
+    {
+        _logger.LogInformation("Testing LoadAllActiveStatesAsync with a stale temporary file");
+        try
+        {
+            // Arrange
+            const long userId = 55555L;
+            var staleState = CreateState(userId, "step_1", FlowStateStatus.Active);
+            var tempPath = Path.Combine(_tempDirectory, $"{userId}{FileConversationStateStoreTestsConstants.JsonTempFileExtension}");
+            await File.WriteAllTextAsync(tempPath, JsonSerializer.Serialize(staleState));
+
+            // Act
+            var allStates = await _store.LoadAllActiveStatesAsync();
+
+            // Assert
+            allStates.Should().BeEmpty("temporary files are not persisted state and must not be restored");
+            File.Exists(tempPath).Should().BeTrue("LoadAllActiveStatesAsync must not delete temporary files");
+
+            _logger.LogInformation("LoadAllActiveStatesAsync ignored the stale temporary file");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error occurred during LoadAllActiveStatesAsync stale temp file test");
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Tests that concurrent saves and loads for the same user never return null for a state that exists.
+    /// </summary>
+    [Fact]
+    public async Task SaveAndLoadStateAsync_Concurrent_NeverReturnsNullForExistingState()
+    {
+        _logger.LogInformation("Testing concurrent save/load for a single user");
+        try
+        {
+            // Arrange
+            const long userId = 66666L;
+            const int saveCount = 50;
+            const int loadCount = 200;
+            await _store.SaveStateAsync(CreateState(userId, "step_0", FlowStateStatus.Active));
+            var nullLoads = 0;
+
+            // Act
+            var writer = Task.Run(async () =>
+            {
+                for (var i = 1; i <= saveCount; i++)
+                {
+                    await _store.SaveStateAsync(CreateState(userId, $"step_{i}", FlowStateStatus.Active));
+                }
+            });
+            var reader = Task.Run(async () =>
+            {
+                for (var i = 0; i < loadCount; i++)
+                {
+                    var state = await _store.LoadStateAsync(userId);
+                    if (state is null)
+                    {
+                        Interlocked.Increment(ref nullLoads);
+                    }
+                }
+            });
+            await Task.WhenAll(writer, reader);
+
+            // Assert
+            nullLoads.Should().Be(0, "an existing state must never be reported as missing during a concurrent save");
+            var finalState = await _store.LoadStateAsync(userId);
+            finalState!.CurrentStepId.Should().Be($"step_{saveCount}");
+
+            _logger.LogInformation("Concurrent save/load completed with no missing reads");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error occurred during concurrent save/load test");
+            throw;
+        }
+    }
+
+    private static UserFlowState CreateState(long userId, string stepId, FlowStateStatus status) =>
+        new()
+        {
+            StateId = Guid.NewGuid().ToString(),
+            FlowId = FileConversationStateStoreTestsConstants.TestFlowId,
+            UserId = userId,
+            ChatId = userId,
+            CurrentStepId = stepId,
+            Status = status,
+            StartedAt = DateTime.UtcNow,
+            LastActivityAt = DateTime.UtcNow
+        };
+
+    /// <summary>
     /// Tests that Dispose can be called multiple times without error.
     /// </summary>
     [Fact]
