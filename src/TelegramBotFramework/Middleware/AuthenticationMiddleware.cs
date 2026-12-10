@@ -5,6 +5,9 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Security.Cryptography;
+using System.Text;
+
 namespace TelegramBotFramework.Middleware;
 
 /// <summary>
@@ -29,8 +32,7 @@ public sealed class AuthenticationMiddleware
         _publicEndpoints = new HashSet<string>
         {
             AuthenticationMiddlewareConstants.HealthEndpoint,
-            AuthenticationMiddlewareConstants.ApiWebhookEndpoint,
-            AuthenticationMiddlewareConstants.SwaggerEndpoint,
+            AuthenticationMiddlewareConstants.TelegramWebhookEndpoint,
             AuthenticationMiddlewareConstants.BotUpdateEndpoint
         };
     }
@@ -72,28 +74,38 @@ public sealed class AuthenticationMiddleware
         var authHeader = context.Request.Headers.Authorization.ToString();
         if (authHeader.StartsWith(AuthenticationMiddlewareConstants.BearerScheme, StringComparison.OrdinalIgnoreCase))
         {
-            var token = authHeader[AuthenticationMiddlewareConstants.BearerScheme.Length..];
-            return token.Equals(configuredKey, StringComparison.Ordinal);
+            var token = authHeader[AuthenticationMiddlewareConstants.BearerScheme.Length..].Trim();
+            return KeysMatch(token, configuredKey);
         }
 
         // Check X-API-Key header
         if (context.Request.Headers.TryGetValue(AuthenticationMiddlewareConstants.ApiKeyHeader, out var apiKey))
         {
-            return apiKey.ToString().Equals(configuredKey, StringComparison.Ordinal);
+            return KeysMatch(apiKey.ToString(), configuredKey);
         }
 
         // Check query parameter (less secure, only for specific endpoints)
         if (context.Request.Query.TryGetValue(AuthenticationMiddlewareConstants.ApiKeyQueryParameter, out var queryKey))
         {
-            return queryKey.ToString().Equals(configuredKey, StringComparison.Ordinal);
+            return KeysMatch(queryKey.ToString(), configuredKey);
         }
 
         return false;
     }
 
+    private static bool KeysMatch(string presentedKey, string configuredKey)
+    {
+        // Constant-time comparison so response timing does not reveal how many leading characters matched.
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(presentedKey),
+            Encoding.UTF8.GetBytes(configuredKey));
+    }
+
     private bool IsPublicEndpoint(string path)
     {
+        // Exact match or a sub-path only, so that e.g. "/healthz" or "/api/webhook/info" are not public.
         return _publicEndpoints.Any(endpoint =>
-            path.StartsWith(endpoint, StringComparison.OrdinalIgnoreCase));
+            path.Equals(endpoint, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(endpoint + "/", StringComparison.OrdinalIgnoreCase));
     }
 }

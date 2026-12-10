@@ -5,6 +5,7 @@
 // =============================================================================
 
 using TelegramBotFramework.Configuration;
+using TelegramBotFramework.Middleware;
 using TelegramBotFramework.Models;
 
 var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder(args);
@@ -38,6 +39,7 @@ if (builder.Environment.IsDevelopment())
 var app = builder.Build();
 
 app.UseHttpsRedirection();
+app.UseMiddleware<AuthenticationMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
 

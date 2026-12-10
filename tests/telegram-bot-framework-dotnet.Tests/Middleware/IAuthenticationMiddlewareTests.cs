@@ -27,10 +27,15 @@ public interface IAuthenticationMiddlewareTests
     Task InvokeAsync_WhenAuthorizationHeaderMissing_DoesNotThrow();
     Task InvokeAsync_WhenPublicEndpoint_DoesNotRequireAuthentication();
     Task InvokeAsync_WhenWebhookEndpoint_PublicEndpoint();
-    Task InvokeAsync_WhenSwaggerEndpoint_PublicEndpoint();
+    Task InvokeAsync_WhenSwaggerEndpoint_RequiresAuthentication();
     Task InvokeAsync_WhenBotUpdateEndpoint_PublicEndpoint();
     Task InvokeAsync_WhenPublicEndpointCaseInsensitive_PassesWithoutAuth();
     Task InvokeAsync_WhenBearerTokenCaseSensitive_FailsOnCaseMismatch();
     Task InvokeAsync_WhenXApiKeyCaseSensitive_FailsOnCaseMismatch();
     Task InvokeAsync_WhenQueryApiKeyCaseSensitive_FailsOnCaseMismatch();
+    Task InvokeAsync_WhenAdminRouteWithoutKey_Returns401();
+    Task InvokeAsync_WhenAdminRouteWithWrongKey_Returns401();
+    Task InvokeAsync_WhenAdminRouteWithCorrectKey_PassesAuthentication(string credentialKind);
+    Task InvokeAsync_WhenBearerTokenHasSurroundingSpaces_PassesAuthentication();
+    Task InvokeAsync_WhenPrefixLookalikePath_RequiresAuthentication(string path);
 }

@@ -501,13 +501,13 @@ public sealed class AuthenticationMiddlewareTests : IAuthenticationMiddlewareTes
     }
 
     /// <summary>
-    /// Tests that middleware with /swagger is a public endpoint.
+    /// Tests that middleware with /swagger is no longer a public endpoint and requires a key.
     /// </summary>
     [Fact]
-    public async Task InvokeAsync_WhenSwaggerEndpoint_PublicEndpoint()
+    public async Task InvokeAsync_WhenSwaggerEndpoint_RequiresAuthentication()
     {
         // Arrange
-        _loggerMock.Object.LogInformation("Starting test: InvokeAsync_WhenSwaggerEndpoint_PublicEndpoint");
+        _loggerMock.Object.LogInformation("Starting test: InvokeAsync_WhenSwaggerEndpoint_RequiresAuthentication");
         var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.SomeKey };
         var middleware = new AuthenticationMiddleware(
             next: async (context) => await Task.CompletedTask,
@@ -532,9 +532,9 @@ public sealed class AuthenticationMiddlewareTests : IAuthenticationMiddlewareTes
         }
 
         // Assert
-        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeOk);
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeUnauthorized);
         context.Items.Should().NotContainKey(AuthenticationMiddlewareTestsConstants.AuthenticatedAtItemKey);
-        _loggerMock.Object.LogInformation("Test passed: Swagger endpoint correctly allowed access without authentication");
+        _loggerMock.Object.LogInformation("Test passed: Swagger endpoint correctly rejected without authentication");
     }
 
     /// <summary>
@@ -725,5 +725,168 @@ public sealed class AuthenticationMiddlewareTests : IAuthenticationMiddlewareTes
         // Assert
         context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeUnauthorized);
         _loggerMock.Object.LogInformation("Test passed: Case-sensitive api_key query parameter correctly failed on case mismatch");
+    }
+    /// <summary>
+    /// Tests that an admin route is rejected without any API key and the next middleware is not invoked.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenAdminRouteWithoutKey_Returns401()
+    {
+        // Arrange
+        var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.ValidApiKey };
+        var nextCalled = false;
+        var middleware = new AuthenticationMiddleware(
+            next: async (context) =>
+            {
+                nextCalled = true;
+                await Task.CompletedTask;
+            },
+            logger: _loggerMock.Object
+        );
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = AuthenticationMiddlewareTestsConstants.AdminPath;
+
+        // Act
+        await middleware.InvokeAsync(context, config);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeUnauthorized);
+        nextCalled.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that an admin route is rejected when the presented API key does not match.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenAdminRouteWithWrongKey_Returns401()
+    {
+        // Arrange
+        var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.ValidApiKey };
+        var nextCalled = false;
+        var middleware = new AuthenticationMiddleware(
+            next: async (context) =>
+            {
+                nextCalled = true;
+                await Task.CompletedTask;
+            },
+            logger: _loggerMock.Object
+        );
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = AuthenticationMiddlewareTestsConstants.AdminPath;
+        context.Request.Headers[AuthenticationMiddlewareTestsConstants.XApiKeyHeader] = AuthenticationMiddlewareTestsConstants.InvalidApiKey;
+
+        // Act
+        await middleware.InvokeAsync(context, config);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeUnauthorized);
+        nextCalled.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that the correct API key is accepted on an admin route through the header, bearer and query paths.
+    /// </summary>
+    [Theory]
+    [InlineData(AuthenticationMiddlewareTestsConstants.CredentialHeader)]
+    [InlineData(AuthenticationMiddlewareTestsConstants.CredentialBearer)]
+    [InlineData(AuthenticationMiddlewareTestsConstants.CredentialQuery)]
+    public async Task InvokeAsync_WhenAdminRouteWithCorrectKey_PassesAuthentication(string credentialKind)
+    {
+        // Arrange
+        var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.ValidApiKey };
+        var nextCalled = false;
+        var middleware = new AuthenticationMiddleware(
+            next: async (context) =>
+            {
+                nextCalled = true;
+                await Task.CompletedTask;
+            },
+            logger: _loggerMock.Object
+        );
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = AuthenticationMiddlewareTestsConstants.AdminPath;
+        switch (credentialKind)
+        {
+            case AuthenticationMiddlewareTestsConstants.CredentialHeader:
+                context.Request.Headers[AuthenticationMiddlewareTestsConstants.XApiKeyHeader] = AuthenticationMiddlewareTestsConstants.ValidApiKey;
+                break;
+            case AuthenticationMiddlewareTestsConstants.CredentialBearer:
+                context.Request.Headers[AuthenticationMiddlewareTestsConstants.AuthorizationHeader] = AuthenticationMiddlewareTestsConstants.BearerPrefix + AuthenticationMiddlewareTestsConstants.ValidApiKey;
+                break;
+            case AuthenticationMiddlewareTestsConstants.CredentialQuery:
+                context.Request.QueryString = new QueryString($"?{AuthenticationMiddlewareTestsConstants.ApiKeyQueryParam}={AuthenticationMiddlewareTestsConstants.ValidApiKey}");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(credentialKind), credentialKind, null);
+        }
+
+        // Act
+        await middleware.InvokeAsync(context, config);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeOk);
+        context.Items.Should().ContainKey(AuthenticationMiddlewareTestsConstants.AuthenticatedAtItemKey);
+        nextCalled.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Tests that a Bearer token with surrounding whitespace is trimmed before comparison.
+    /// </summary>
+    [Fact]
+    public async Task InvokeAsync_WhenBearerTokenHasSurroundingSpaces_PassesAuthentication()
+    {
+        // Arrange
+        var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.ValidApiKey };
+        var middleware = new AuthenticationMiddleware(
+            next: async (context) => await Task.CompletedTask,
+            logger: _loggerMock.Object
+        );
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = AuthenticationMiddlewareTestsConstants.AdminPath;
+        context.Request.Headers[AuthenticationMiddlewareTestsConstants.AuthorizationHeader] = AuthenticationMiddlewareTestsConstants.BearerPrefix + "  " + AuthenticationMiddlewareTestsConstants.ValidApiKey + "  ";
+
+        // Act
+        await middleware.InvokeAsync(context, config);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeOk);
+        context.Items.Should().ContainKey(AuthenticationMiddlewareTestsConstants.AuthenticatedAtItemKey);
+    }
+
+    /// <summary>
+    /// Tests that paths which merely start with a public endpoint name are not treated as public.
+    /// </summary>
+    [Theory]
+    [InlineData(AuthenticationMiddlewareTestsConstants.HealthzLookalikePath)]
+    [InlineData(AuthenticationMiddlewareTestsConstants.WebhookInfoPath)]
+    [InlineData(AuthenticationMiddlewareTestsConstants.TelegramWebhookLookalikePath)]
+    [InlineData(AuthenticationMiddlewareTestsConstants.BotUpdateLookalikePath)]
+    public async Task InvokeAsync_WhenPrefixLookalikePath_RequiresAuthentication(string path)
+    {
+        // Arrange
+        var config = new BotConfiguration { ApiKey = AuthenticationMiddlewareTestsConstants.ValidApiKey };
+        var nextCalled = false;
+        var middleware = new AuthenticationMiddleware(
+            next: async (context) =>
+            {
+                nextCalled = true;
+                await Task.CompletedTask;
+            },
+            logger: _loggerMock.Object
+        );
+
+        var context = new DefaultHttpContext();
+        context.Request.Path = path;
+
+        // Act
+        await middleware.InvokeAsync(context, config);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(AuthenticationMiddlewareTestsConstants.StatusCodeUnauthorized);
+        nextCalled.Should().BeFalse();
     }
 }

@@ -94,6 +94,7 @@ public sealed class WebhookServer : IWebhookServer
 
         _app = builder.Build();
 
+        _app.UseMiddleware<TelegramBotFramework.Middleware.AuthenticationMiddleware>();
         _app.MapControllers();
         _app.MapGet("/health", () => Results.Ok(new
         {

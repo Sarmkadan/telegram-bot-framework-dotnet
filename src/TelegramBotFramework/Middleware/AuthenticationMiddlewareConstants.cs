@@ -7,8 +7,7 @@ namespace TelegramBotFramework.Middleware;
 internal static class AuthenticationMiddlewareConstants
 {
     public const string HealthEndpoint = "/health";
-    public const string ApiWebhookEndpoint = "/api/webhook";
-    public const string SwaggerEndpoint = "/swagger";
+    public const string TelegramWebhookEndpoint = "/api/webhook/telegram";
     public const string BotUpdateEndpoint = "/api/v1/bot/update";
     public const string BearerScheme = "Bearer ";
     public const string ApiKeyHeader = "X-API-Key";

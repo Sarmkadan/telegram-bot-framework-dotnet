@@ -25,13 +25,21 @@ internal static class AuthenticationMiddlewareTestsConstants
     public const string AuthorizationHeader = "Authorization";
     public const string XApiKeyHeader = "X-API-Key";
     public const string ApiKeyQueryParam = "api_key";
+    public const string CredentialHeader = "header";
+    public const string CredentialBearer = "bearer";
+    public const string CredentialQuery = "query";
     public const string BearerPrefix = "Bearer ";
 
     // Test paths
     public const string ApiTestPath = "/api/test";
     public const string HealthPath = "/health";
-    public const string WebhookPath = "/api/webhook";
+    public const string WebhookPath = "/api/webhook/telegram";
+    public const string WebhookInfoPath = "/api/webhook/info";
     public const string SwaggerPath = "/swagger/index.html";
+    public const string AdminPath = "/api/admin/commands";
+    public const string HealthzLookalikePath = "/healthz-anything";
+    public const string TelegramWebhookLookalikePath = "/api/webhook/telegramx";
+    public const string BotUpdateLookalikePath = "/api/v1/bot/update-admin";
     public const string BotUpdatePath = "/api/v1/bot/update";
     public const string HealthPathUppercase = "/HEALTH";
 
