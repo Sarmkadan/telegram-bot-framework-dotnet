@@ -39,7 +39,12 @@ internal static class PollingStrategyTestsConstants
     // Upper bound for waiting on backoff-driven state changes (the base backoff is one second).
     public static readonly System.TimeSpan StateWaitTimeout = System.TimeSpan.FromSeconds(15);
     public static readonly System.TimeSpan StateWaitPollDelay = System.TimeSpan.FromMilliseconds(20);
+
+    // Upper bound for StopAsync to return when the polling loop is cancelled mid-request or mid-backoff.
+    public static readonly System.TimeSpan PromptStopTimeout = System.TimeSpan.FromSeconds(5);
     public const string TestExceptionMessage = "Test exception";
     public const string ApiFailureMessage = "API failure";
+    public const int UnauthorizedErrorCode = 401;
+    public const string UnauthorizedDescription = "Unauthorized";
     public const string UpdateJsonFormat = "{{ \"update_id\": {0}, \"message\": {{ \"message_id\": {1}, \"chat\": {{ \"id\": {2} }}, \"from\": {{ \"id\": {3} }}, \"date\": {4}, \"text\": \"{5}\" }} }}";
 }

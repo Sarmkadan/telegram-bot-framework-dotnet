@@ -125,7 +125,7 @@ public class PollingStrategyStateTransitionsTests
     {
         // Arrange - setup API to fail multiple times then succeed
         var failureCount = 0;
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => {
                 failureCount++;
                 if (failureCount <= 3)
@@ -162,7 +162,7 @@ public class PollingStrategyStateTransitionsTests
     public async Task Polling_WithPersistentFailure_RemainsInBackoffState()
     {
         // Arrange - setup API to always fail
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Persistent API failure"));
 
         // Act - start polling and wait until a second failure has been recorded
@@ -184,7 +184,7 @@ public class PollingStrategyStateTransitionsTests
     public async Task Polling_WithCancellationToken_MidPoll_StopsGracefullyAndMaintainsState()
     {
         // Arrange - setup API to return empty updates
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
 
         // Act - start polling
@@ -222,7 +222,7 @@ public class PollingStrategyStateTransitionsTests
         };
 
         // Later polls use the advanced offset, so match any offset
-        _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(It.IsAny<long>(), It.IsAny<int>()))
+        _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(updates))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
 
@@ -251,7 +251,7 @@ public class PollingStrategyStateTransitionsTests
     public async Task Polling_WithMultipleConsecutiveFailures_AppliesExponentialBackoff()
     {
         // Arrange - every poll fails
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("API failure"));
 
         // Act - start polling and observe the backoff after the second and third consecutive failures
@@ -321,7 +321,7 @@ public class PollingStrategyStateTransitionsTests
         var update2 = JsonDocument.Parse(update2Json).RootElement;
 
         // Later polls use the advanced offset, so match any offset
-        _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(It.IsAny<long>(), It.IsAny<int>()))
+        _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(It.IsAny<long>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update1 }))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update2 }))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
@@ -355,7 +355,7 @@ public class PollingStrategyStateTransitionsTests
         var updateJson = "{\"update_id\": 123, \"message\": {\"message_id\": 456, \"chat\": {\"id\": 789}, \"from\": {\"id\": 101112}, \"date\": 1234567890, \"text\": \"Hello\"}}";
         var jsonElement = JsonDocument.Parse(updateJson).RootElement;
 
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { jsonElement }));
 
         // Act - start polling
@@ -381,7 +381,7 @@ public class PollingStrategyStateTransitionsTests
     public async Task Polling_WithCancellationDuringBackoff_StopsImmediately()
     {
         // Arrange - setup API to fail
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("API failure"));
 
         // Act - start polling
@@ -463,7 +463,7 @@ public class PollingStrategyStateTransitionsTests
     {
         // Arrange - fail twice, then succeed
         var callCount = 0;
-        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>()))
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(0, It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => {
                 callCount++;
                 if (callCount <= 2)

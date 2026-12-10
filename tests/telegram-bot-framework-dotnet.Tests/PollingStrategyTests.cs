@@ -1,7 +1,9 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading;
@@ -310,7 +312,7 @@ public async Task Polling_WithEmptyUpdates_AppliesDelay()
     _logger.LogWarning("No updates are available; verifying polling delay of {PollIntervalMs} ms", StandardPollIntervalMs);
     // Arrange
     var emptyUpdates = new List<JsonElement>();
-    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(emptyUpdates));
 
     // Act
@@ -339,7 +341,7 @@ public async Task Polling_WithUpdates_ProcessesThemAndAdvancesOffset()
     var jsonElement = JsonDocument.Parse(jsonUpdate).RootElement;
     var updates = new List<JsonElement> { jsonElement };
 
-    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(updates))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>())); // Empty on second call
 
@@ -378,7 +380,7 @@ public async Task Polling_WithException_AppliesBackoffDelay()
     _logger.LogInformation("Testing Polling_WithException_AppliesBackoffDelay");
     _logger.LogWarning("Telegram API failure will trigger the polling backoff path for {PollIntervalMs} ms", ShortPollIntervalMs);
     // Arrange
-    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ThrowsAsync(new InvalidOperationException(ApiFailureMessage));
 
     // Act
@@ -429,7 +431,7 @@ public async Task Polling_AdvancesUpdateIdThroughMultiplePolls()
     var update2 = CreateUpdateJson(SecondUpdateId);
     var update3 = CreateUpdateJson(ThirdUpdateId);
 
-    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update1 }))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update2 }))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update3 }));
@@ -471,12 +473,12 @@ public async Task Polling_WithOffsetAdvancement_RequestsUpdatesWithCorrectOffset
     var update1 = CreateUpdateJson(FirstUpdateId);
     var update2 = CreateUpdateJson(SecondUpdateId);
 
-    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.SetupSequence(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update1 }))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement> { update2 }))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
 
-    _mockApiClient.Setup(x => x.GetUpdatesAsync(SecondUpdateId, It.IsAny<int>()))
+    _mockApiClient.Setup(x => x.GetUpdatesAsync(SecondUpdateId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
 
     // Act
@@ -486,8 +488,8 @@ public async Task Polling_WithOffsetAdvancement_RequestsUpdatesWithCorrectOffset
     await Task.Delay(LongDelayMs);
 
     // Assert - should have requested with offset 101 after processing update 100
-    _mockApiClient.Verify(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()), Times.AtLeastOnce());
-    _mockApiClient.Verify(x => x.GetUpdatesAsync(SecondUpdateId, It.IsAny<int>()), Times.AtLeastOnce());
+    _mockApiClient.Verify(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.AtLeastOnce());
+    _mockApiClient.Verify(x => x.GetUpdatesAsync(SecondUpdateId, It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.AtLeastOnce());
 
     await _pollingStrategy.StopAsync();
     _logger.LogInformation(
@@ -508,7 +510,7 @@ public async Task LastPollTime_IsUpdatedOnEachPoll()
         StandardPollIntervalMs);
     // Arrange
     var emptyUpdates = new List<JsonElement>();
-    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(emptyUpdates));
 
     // Act
@@ -545,7 +547,7 @@ public async Task Polling_WithCancellation_StopsGracefully()
         ShortPollIntervalMs);
     // Arrange
     var cts = new CancellationTokenSource();
-    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>()))
+    _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
         .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>()));
 
     _pollingStrategy.Start(TimeSpan.FromMilliseconds(ShortPollIntervalMs));
@@ -561,6 +563,154 @@ public async Task Polling_WithCancellation_StopsGracefully()
         nameof(Polling_WithCancellation_StopsGracefully),
         _pollingStrategy.GetStatus().IsRunning);
 }
+
+    /// <summary>
+    /// Verifies that a failed getUpdates result is logged at error level and that each consecutive failure
+    /// lengthens the backoff delay instead of being treated as an empty successful poll.
+    /// </summary>
+    [Fact]
+    public async Task Polling_WhenGetUpdatesFails_BacksOffWithIncreasingDelay()
+    {
+        // Arrange - every poll fails; record the backoff that was in effect when each retry was issued
+        var observedBackoffMs = new ConcurrentQueue<int>();
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                var status = _pollingStrategy.GetStatus();
+                if (status.ConsecutiveFailureCount > 0)
+                {
+                    observedBackoffMs.Enqueue(status.CurrentBackoffMs);
+                }
+
+                return Task.FromResult(ApiResult<IReadOnlyList<JsonElement>>.Fail(null, ApiFailureMessage));
+            });
+
+        // Act
+        _pollingStrategy.Start(TimeSpan.FromMilliseconds(ShortPollIntervalMs));
+        await WaitUntilAsync(() => observedBackoffMs.Count >= 2, "two backoff delays after failed polls");
+        await _pollingStrategy.StopAsync();
+
+        // Assert - backoff grows between consecutive failures (jitter is ±10%, growth is 1.5x per failure)
+        var delays = observedBackoffMs.ToArray();
+        delays[1].Should().BeGreaterThan(delays[0]);
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.AtLeastOnce());
+    }
+
+    /// <summary>
+    /// Verifies that a 401 from getUpdates stops the polling loop instead of retrying with a rejected token.
+    /// </summary>
+    [Fact]
+    public async Task Polling_WhenTokenIsUnauthorized_StopsPollingWithoutRetrying()
+    {
+        // Arrange
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ApiResult<IReadOnlyList<JsonElement>>.Fail(UnauthorizedErrorCode, UnauthorizedDescription));
+
+        // Act
+        _pollingStrategy.Start(TimeSpan.FromMilliseconds(ShortPollIntervalMs));
+        await WaitUntilAsync(() => !_pollingStrategy.GetStatus().IsRunning, "polling to stop after 401");
+        await _pollingStrategy.StopAsync();
+
+        // Assert
+        _mockApiClient.Verify(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
+        _pollingStrategy.GetStatus().ConsecutiveFailureCount.Should().Be(0);
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.AtLeastOnce());
+    }
+
+    /// <summary>
+    /// Verifies that stopping the strategy cancels a long poll that is in flight, so StopAsync returns promptly
+    /// instead of waiting for the Telegram long-poll timeout.
+    /// </summary>
+    [Fact]
+    public async Task StopAsync_WhenLongPollInFlight_CancelsRequestAndReturnsPromptly()
+    {
+        // Arrange - the fake long poll never completes on its own; it only ends when its token is cancelled
+        var longPollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(async (long offset, int timeout, CancellationToken cancellationToken) =>
+            {
+                longPollStarted.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return ApiResult<IReadOnlyList<JsonElement>>.Ok(new List<JsonElement>());
+            });
+
+        _pollingStrategy.Start(TimeSpan.FromMilliseconds(ShortPollIntervalMs));
+        await longPollStarted.Task.WaitAsync(StateWaitTimeout);
+
+        // Act
+        using var stopTimeout = new CancellationTokenSource(PromptStopTimeout);
+        var stopwatch = Stopwatch.StartNew();
+        await _pollingStrategy.StopAsync(stopTimeout.Token);
+        stopwatch.Stop();
+
+        // Assert
+        _pollingStrategy.GetStatus().IsRunning.Should().BeFalse();
+        stopwatch.Elapsed.Should().BeLessThan(PromptStopTimeout);
+    }
+
+    /// <summary>
+    /// Verifies that stopping the strategy during a backoff delay ends the loop as a normal cancellation
+    /// rather than letting the cancellation escape the polling loop.
+    /// </summary>
+    [Fact]
+    public async Task StopAsync_WhenStoppedDuringBackoff_ExitsLoopAsCancelled()
+    {
+        // Arrange - the first poll throws, so the loop enters the backoff delay
+        _mockApiClient.Setup(x => x.GetUpdatesAsync(InitialUpdateOffset, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException(ApiFailureMessage));
+
+        _pollingStrategy.Start(TimeSpan.FromMilliseconds(ShortPollIntervalMs));
+        await WaitUntilAsync(() => _pollingStrategy.GetStatus().ConsecutiveFailureCount >= 1, "first failure before backoff");
+
+        // Act
+        using var stopTimeout = new CancellationTokenSource(PromptStopTimeout);
+        var stopwatch = Stopwatch.StartNew();
+        await _pollingStrategy.StopAsync(stopTimeout.Token);
+        stopwatch.Stop();
+
+        // Assert
+        _pollingStrategy.GetStatus().IsRunning.Should().BeFalse();
+        stopwatch.Elapsed.Should().BeLessThan(PromptStopTimeout);
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Information,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => state.ToString()!.Contains("cancelled during backoff")),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once());
+    }
+
+    /// <summary>
+    /// Waits until the condition holds, checking state at short intervals instead of relying on fixed delays.
+    /// </summary>
+    private static async Task WaitUntilAsync(Func<bool> condition, string description)
+    {
+        var deadline = DateTime.UtcNow + StateWaitTimeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for {description}.");
+            }
+
+            await Task.Delay(StateWaitPollDelay);
+        }
+    }
 
     private static JsonElement CreateUpdateJson(long updateId)
     {

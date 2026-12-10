@@ -337,7 +337,30 @@ public sealed class PollingStrategy : IHostedService
                 var offset = _lastUpdateId > PollingDefaults.InitialUpdateId
                     ? _lastUpdateId + PollingDefaults.UpdateOffsetIncrement
                     : PollingDefaults.InitialUpdateId;
-                var updates = (await _apiClient.GetUpdatesAsync(offset).ConfigureAwait(false)).Value ?? Array.Empty<JsonElement>();
+                var pollResult = await _apiClient.GetUpdatesAsync(offset, cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (!pollResult.Success)
+                {
+                    if (pollResult.ErrorCode == PollingDefaults.UnauthorizedErrorCode)
+                    {
+                        // Retrying cannot fix a rejected token; stop instead of hammering the API.
+                        _logger.LogError(
+                            "Telegram rejected the bot token (error {ErrorCode}: {Description}); polling stopped. Fix the token and restart polling.",
+                            pollResult.ErrorCode,
+                            pollResult.Description);
+                        break;
+                    }
+
+                    _consecutiveFailureCount++;
+                    _logger.LogError(
+                        "getUpdates failed (error {ErrorCode}: {Description}), failure #{FailureCount}",
+                        pollResult.ErrorCode,
+                        pollResult.Description,
+                        _consecutiveFailureCount);
+                    await ApplyBackoffDelayAsync(cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var updates = pollResult.Value ?? Array.Empty<JsonElement>();
 
                 _logger.LogInformation("Received {UpdateCount} updates from Telegram API", updates.Count);
 
@@ -391,18 +414,38 @@ public sealed class PollingStrategy : IHostedService
                 _consecutiveFailureCount++;
                 _logger.LogError(ex, "Error during polling (failure #{FailureCount})", _consecutiveFailureCount);
 
-                // Apply adaptive backoff with exponential decay and jitter
-                int backoffDelayMs = CalculateBackoffDelay();
-
-                _logger.LogWarning(
-                    "Applying backoff delay of {BackoffDelayMs}ms after {FailureCount} consecutive failures",
-                    backoffDelayMs,
-                    _consecutiveFailureCount);
-
-                await Task.Delay(backoffDelayMs, cancellationToken).ConfigureAwait(false);
+                // Shutdown during backoff must end the loop quietly; this block runs outside the try, so handle it here.
+                try
+                {
+                    await ApplyBackoffDelayAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    _logger.LogInformation("Polling loop cancelled during backoff");
+                    break;
+                }
             }
         }
         _logger.LogInformation("Polling loop stopped");
+    }
+
+    /// <summary>
+    /// Waits for the backoff delay that corresponds to the current consecutive failure count.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token that interrupts the wait.</param>
+    /// <returns>A task that completes after the backoff delay has elapsed.</returns>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is canceled during the wait.</exception>
+    private async Task ApplyBackoffDelayAsync(CancellationToken cancellationToken)
+    {
+        // Apply adaptive backoff with exponential decay and jitter
+        int backoffDelayMs = CalculateBackoffDelay();
+
+        _logger.LogWarning(
+            "Applying backoff delay of {BackoffDelayMs}ms after {FailureCount} consecutive failures",
+            backoffDelayMs,
+            _consecutiveFailureCount);
+
+        await Task.Delay(backoffDelayMs, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -659,6 +702,7 @@ public sealed class PollingStrategy : IHostedService
         public const int NoConsecutiveFailures = 0;
         public const int FirstFailureCount = 1;
         public const int NoBackoffDelayMs = 0;
+        public const int UnauthorizedErrorCode = 401;
         public const int BasePollIntervalMs = 1000;
         public const int MaxBackoffDelayMs = 30000;
         public const double BackoffMultiplier = 1.5;

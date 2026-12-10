@@ -503,17 +503,19 @@ public sealed class TelegramApiClient : ITelegramApiClient
     /// </summary>
     /// <param name="offset">Identifier of the first update to return; pass the last processed update ID + 1 to avoid duplicates.</param>
     /// <param name="timeoutSeconds">Long-polling timeout in seconds.</param>
+    /// <param name="cancellationToken">Aborts the pending long poll. Cancellation surfaces as <see cref="OperationCanceledException"/>, not as a failed result.</param>
     /// <returns>A result carrying the raw update objects returned by Telegram; otherwise a failed result.</returns>
     public async Task<ApiResult<IReadOnlyList<JsonElement>>> GetUpdatesAsync(
         long offset = 0,
-        int timeoutSeconds = TelegramApiClientConstants.DefaultGetUpdatesTimeoutSeconds)
+        int timeoutSeconds = TelegramApiClientConstants.DefaultGetUpdatesTimeoutSeconds,
+        CancellationToken cancellationToken = default)
     {
         var method = string.Format(
             CultureInfo.InvariantCulture,
             TelegramApiClientConstants.GetUpdatesQueryStringFormat,
             offset,
             timeoutSeconds);
-        var response = await GetApiRequestAsync(method).ConfigureAwait(false);
+        var response = await GetApiRequestAsync(method, cancellationToken).ConfigureAwait(false);
 
         if (!response.Success)
             return ApiResult<IReadOnlyList<JsonElement>>.Fail(response.ErrorCode, response.Description);
@@ -695,7 +697,7 @@ public sealed class TelegramApiClient : ITelegramApiClient
         }
     }
 
-    private async Task<ApiResult<string>> GetApiRequestAsync(string method)
+    private async Task<ApiResult<string>> GetApiRequestAsync(string method, CancellationToken cancellationToken = default)
     {
         if (!await TryAcquireCircuitAsync(method).ConfigureAwait(false))
         {
@@ -715,7 +717,8 @@ public sealed class TelegramApiClient : ITelegramApiClient
             var response = await _retryHandler.ExecuteGetWithRetryAsync(
                 client,
                 url,
-                method).ConfigureAwait(false);
+                method,
+                cancellationToken).ConfigureAwait(false);
             await ReportResponseOutcomeAsync(response.StatusCode).ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
@@ -727,6 +730,11 @@ public sealed class TelegramApiClient : ITelegramApiClient
             _logger.LogWarning("Telegram API GET call failed: {Method}, Status: {StatusCode}", method, response.StatusCode);
 
             return FailFromResponse<string>(errorContent, (int)response.StatusCode);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Caller cancellation is not an API failure: rethrow so the polling loop can stop without backing off.
+            throw;
         }
         catch (TelegramRateLimitedException ex)
         {

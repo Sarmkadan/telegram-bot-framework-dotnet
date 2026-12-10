@@ -110,7 +110,8 @@ public interface ITelegramApiClient
     Task<ApiResult<bool>> RemoveWebhookAsync();
 
     /// <summary>Long-polls Telegram for new updates starting at <paramref name="offset"/>.</summary>
-    Task<ApiResult<IReadOnlyList<JsonElement>>> GetUpdatesAsync(long offset = 0, int timeoutSeconds = TelegramApiClientConstants.DefaultGetUpdatesTimeoutSeconds);
+    /// <param name="cancellationToken">Aborts the pending long poll. Cancellation surfaces as <see cref="OperationCanceledException"/>, not as a failed result.</param>
+    Task<ApiResult<IReadOnlyList<JsonElement>>> GetUpdatesAsync(long offset = 0, int timeoutSeconds = TelegramApiClientConstants.DefaultGetUpdatesTimeoutSeconds, CancellationToken cancellationToken = default);
 
     /// <summary>Sets the list of bot commands shown in the Telegram UI.</summary>
     /// <param name="commands">Collection of command name / description pairs.</param>
