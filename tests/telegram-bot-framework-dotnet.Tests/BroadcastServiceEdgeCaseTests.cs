@@ -130,6 +130,93 @@ public class BroadcastServiceEdgeCaseTests
             pair => Assert.True(pair.First < pair.Second));
     }
 
+    [Fact]
+    public async Task BroadcastAsync_WhenCancelledWhileWaitingForRateLimiter_SecondBroadcastSucceeds()
+    {
+        // Arrange
+        var service = new BroadcastService(_mockApiClient.Object);
+        var options = new BroadcastOptions { MessagesPerSecond = 3, BatchDelay = TimeSpan.Zero };
+        var firstSendEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendCalls = 0;
+        _mockApiClient
+            .Setup(client => client.SendMessageAsync(It.IsAny<long>(), "message", It.IsAny<CancellationToken>()))
+            .Returns<long, string, CancellationToken>(async (_, _, _) =>
+            {
+                // Only the first send holds the rate limiter; keep it in flight past cancellation
+                // so the other chats are cancelled while waiting on the limiter.
+                if (Interlocked.Increment(ref sendCalls) == 1)
+                {
+                    firstSendEntered.TrySetResult();
+                    await releaseFirstSend.Task.ConfigureAwait(false);
+                }
+
+                return ApiResult<bool>.Ok(true);
+            });
+        using var cancellationSource = new CancellationTokenSource();
+
+        // Act
+        var cancelledBroadcast = service.BroadcastAsync(
+            new[] { 1L, 2L, 3L },
+            "message",
+            options,
+            null,
+            cancellationSource.Token);
+        await firstSendEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellationSource.Cancel();
+        releaseFirstSend.SetResult();
+        var cancelledResult = await cancelledBroadcast;
+        var secondResult = await service.BroadcastAsync(new[] { 4L, 5L, 6L }, "message", options);
+
+        // Assert
+        Assert.DoesNotContain("Broadcast failed", cancelledResult.Summary!, StringComparison.Ordinal);
+        Assert.True(secondResult.AllSuccessful);
+        Assert.Equal(3, secondResult.SuccessCount);
+    }
+
+    [Fact]
+    public async Task BroadcastAsync_WithMaxConcurrencyFour_KeepsFourSendsInFlight()
+    {
+        // Arrange
+        var service = new BroadcastService(_mockApiClient.Object);
+        var options = new BroadcastOptions { MessagesPerSecond = 0, MaxConcurrency = 4 };
+        var gate = new object();
+        var inFlight = 0;
+        var peakInFlight = 0;
+        var fourInFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockApiClient
+            .Setup(client => client.SendMessageAsync(It.IsAny<long>(), "message", It.IsAny<CancellationToken>()))
+            .Returns<long, string, CancellationToken>(async (_, _, _) =>
+            {
+                lock (gate)
+                {
+                    inFlight++;
+                    peakInFlight = Math.Max(peakInFlight, inFlight);
+                    if (inFlight == 4)
+                    {
+                        fourInFlight.TrySetResult();
+                    }
+                }
+
+                // Block until all four sends are in flight. The timeout keeps a serial regression from hanging.
+                await fourInFlight.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+
+                lock (gate)
+                {
+                    inFlight--;
+                }
+
+                return ApiResult<bool>.Ok(true);
+            });
+
+        // Act
+        var result = await service.BroadcastAsync(new[] { 1L, 2L, 3L, 4L }, "message", options);
+
+        // Assert
+        Assert.Equal(4, result.SuccessCount);
+        Assert.Equal(4, peakInFlight);
+    }
+
     private static BroadcastOptions OneChatPerBatchOptions() => new()
     {
         MessagesPerSecond = 1,

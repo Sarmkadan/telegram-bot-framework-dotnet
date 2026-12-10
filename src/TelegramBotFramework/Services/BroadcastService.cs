@@ -18,12 +18,12 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
     private readonly ITelegramApiClient _telegramApiClient;
     private readonly ILogger<BroadcastService> _logger;
     private readonly SemaphoreSlim _rateLimiter;
-    private readonly SemaphoreSlim _concurrencyLimiter;
     private readonly object _statsLock = new();
 
     private long _totalMessagesSent;
     private long _totalMessagesFailed;
     private int _currentConcurrency;
+    private int _lastMaxConcurrency = 1;
     private DateTime _lastStatsReset = DateTime.UtcNow;
 
     public BroadcastService(
@@ -33,7 +33,6 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
         _telegramApiClient = telegramApiClient ?? throw new ArgumentNullException(nameof(telegramApiClient));
         _logger = logger ?? new ConsoleLogger<BroadcastService>();
         _rateLimiter = new SemaphoreSlim(1, 1);
-        _concurrencyLimiter = new SemaphoreSlim(1, 1);
     }
 
     /// <summary>
@@ -65,6 +64,9 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
 
         var distinctChatIds = RemoveDuplicateChatIds(chatIds);
         var config = options ?? new BroadcastOptions();
+        var maxConcurrency = Math.Max(1, config.MaxConcurrency);
+        var concurrencyLimiter = new SemaphoreSlim(maxConcurrency);
+        _lastMaxConcurrency = maxConcurrency;
         var startTime = DateTime.UtcNow;
         var successfulChatIds = new List<long>();
         var failures = new List<FailedChat>();
@@ -73,12 +75,12 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
         var failedCount = 0;
 
         _logger.LogInformation("Starting broadcast to {ChatCount} chats with rate limit: {MessagesPerSecond} msg/s, concurrency: {MaxConcurrency}",
-            distinctChatIds.Count, config.MessagesPerSecond, config.MaxConcurrency);
+            distinctChatIds.Count, config.MessagesPerSecond, maxConcurrency);
 
         try
         {
-            // Process chats in batches based on rate limit
-            var batchSize = Math.Max(1, config.MessagesPerSecond);
+            // Process chats in batches: rate-limited batches of MessagesPerSecond, otherwise MaxConcurrency-sized
+            var batchSize = config.MessagesPerSecond > 0 ? config.MessagesPerSecond : maxConcurrency;
             var batchDelay = config.BatchDelay ?? CalculateBatchDelay(batchSize, config.MessagesPerSecond);
 
             for (int i = 0; i < distinctChatIds.Count; i += batchSize)
@@ -94,16 +96,20 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
 
                     batchTasks.Add(Task.Run(async () =>
                     {
+                        var concurrencyAcquired = false;
+                        var rateLimiterAcquired = false;
                         try
                         {
                             // Wait for concurrency slot
-                            await _concurrencyLimiter.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            await concurrencyLimiter.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            concurrencyAcquired = true;
                             Interlocked.Increment(ref _currentConcurrency);
 
                             // Apply rate limiting if configured
                             if (config.MessagesPerSecond > 0)
                             {
                                 await _rateLimiter.WaitAsync(cancellationToken).ConfigureAwait(false);
+                                rateLimiterAcquired = true;
                             }
 
                             var messageToSend = config.MessageFormatter?.Invoke(messageText, chatId) ?? messageText;
@@ -150,10 +156,15 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
                         }
                         finally
                         {
-                            Interlocked.Decrement(ref _currentConcurrency);
-                            _concurrencyLimiter.Release();
+                            // Release only what this task actually acquired; a cancelled WaitAsync
+                            // leaves its semaphore untouched.
+                            if (concurrencyAcquired)
+                            {
+                                Interlocked.Decrement(ref _currentConcurrency);
+                                concurrencyLimiter.Release();
+                            }
 
-                            if (config.MessagesPerSecond > 0)
+                            if (rateLimiterAcquired)
                             {
                                 _rateLimiter.Release();
                             }
@@ -323,7 +334,7 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
 
             return new RateLimitStats(
                 messagesPerSecond: _rateLimiter.CurrentCount,
-                maxConcurrency: _concurrencyLimiter.CurrentCount,
+                maxConcurrency: _lastMaxConcurrency,
                 totalMessagesSent: _totalMessagesSent,
                 totalMessagesFailed: _totalMessagesFailed,
                 averageMessagesPerSecond: avgMessagesPerSecond,
@@ -399,7 +410,6 @@ public sealed class BroadcastService : IBroadcastService, IDisposable
     public void Dispose()
     {
         _rateLimiter.Dispose();
-        _concurrencyLimiter.Dispose();
     }
 }
 
