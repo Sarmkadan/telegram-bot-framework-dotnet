@@ -36,6 +36,11 @@ internal static class WebhookControllerConstants
     public const string RequestBodyTooLargeMessage = "Request body too large.";
 
     /// <summary>
+    /// Size in bytes of each read when the request body is streamed into memory.
+    /// </summary>
+    public const int ReadChunkSizeBytes = 8192;
+
+    /// <summary>
     /// Error message for empty request body.
     /// </summary>
     public const string EmptyRequestBodyMessage = "Request body is required.";
@@ -86,6 +91,17 @@ internal static class WebhookControllerConstants
     public const string RequestBodyTooLargeLogMessage =
         "Rejected webhook request: request body size {ContentLength} bytes exceeds maximum allowed {MaxSize} bytes";
 
+    /// <summary>
+    /// Error message for a body that is not a valid Telegram update.
+    /// </summary>
+    public const string MalformedPayloadMessage = "Request body is not a valid Telegram update.";
+
+    public const string RequestBodyStreamTooLargeLogMessage =
+        "Rejected webhook request: streamed body exceeds maximum allowed {MaxSize} bytes";
+
+    public const string MalformedPayloadLogMessage =
+        "Rejected webhook request: payload is not a valid Telegram update";
+
     public const string EmptyRequestBodyLogMessage = "Received empty webhook request body";
 
     public const string RequestBodyReceivedLogMessage =
@@ -95,7 +111,7 @@ internal static class WebhookControllerConstants
         "Validating webhook request with secret token";
 
     public const string ValidationFailedLogMessage =
-        "Webhook request validation failed - Invalid signature or parse error";
+        "Webhook request validation failed - Invalid secret token";
 
     public const string ValidationSucceededLogMessage =
         "Webhook request validated successfully - UpdateId: {UpdateId}, Type: {UpdateType}";

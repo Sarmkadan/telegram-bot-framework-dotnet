@@ -310,14 +310,42 @@ public sealed class WebhookService : IWebhookService, IHostedService
         string? secretTokenHeader,
         CancellationToken cancellationToken = default)
     {
+        var (status, update) = await ParseAndValidateWithStatusAsync(jsonBody, secretTokenHeader, cancellationToken)
+            .ConfigureAwait(false);
+
+        return status == WebhookParseStatus.Valid ? update : null;
+    }
+
+    /// <summary>
+    /// Parses and validates a raw JSON payload, reporting whether it failed the secret-token check
+    /// or was malformed, so callers can answer with different HTTP status codes.
+    /// </summary>
+    /// <param name="jsonBody">The raw request body.</param>
+    /// <param name="secretTokenHeader">
+    /// Value of the <c>X-Telegram-Bot-Api-Secret-Token</c> header, if present.
+    /// </param>
+    /// <param name="cancellationToken">Propagates notification that the operation should be cancelled.</param>
+    /// <returns>
+    /// The <see cref="WebhookParseStatus"/> and, only when the status is <see cref="WebhookParseStatus.Valid"/>,
+    /// the parsed update; otherwise <c>Update</c> is <see langword="null"/>.
+    /// </returns>
+    public async Task<(WebhookParseStatus Status, TelegramUpdate? Update)> ParseAndValidateWithStatusAsync(
+        string jsonBody,
+        string? secretTokenHeader,
+        CancellationToken cancellationToken = default)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!_webhookHandler.ValidateSecretToken(secretTokenHeader, _options.SecretToken))
         {
             _logger.LogWarning("Rejected webhook request: secret token validation failed");
-            return null;
+            return (WebhookParseStatus.InvalidSecretToken, null);
         }
 
-        return await _webhookHandler.ProcessUpdateAsync(jsonBody, cancellationToken).ConfigureAwait(false);
+        var update = await _webhookHandler.ProcessUpdateAsync(jsonBody, cancellationToken).ConfigureAwait(false);
+
+        return update is null
+            ? (WebhookParseStatus.MalformedPayload, null)
+            : (WebhookParseStatus.Valid, update);
     }
 }

@@ -40,10 +40,12 @@ public sealed class WebhookController : ControllerBase, IWebhookController
     /// <remarks>
     /// When <see cref="WebhookOptions.SecretToken"/> is configured, the controller
     /// validates the <c>X-Telegram-Bot-Api-Secret-Token</c> header and returns
-    /// <c>401 Unauthorized</c> on mismatch. When the queue is full under
-    /// <see cref="WebhookQueueFullPolicy.Reject"/>, it returns <c>429 Too Many Requests</c> with a
-    /// <c>Retry-After</c> header so Telegram redelivers the update. While the service is stopping, it returns
-    /// <c>503 Service Unavailable</c>.
+    /// <c>401 Unauthorized</c> on mismatch. A body longer than <see cref="WebhookOptions.MaxRequestBodySize"/>
+    /// is rejected with <c>413 Payload Too Large</c>, whether or not <c>Content-Length</c> is sent.
+    /// A body that passes the secret check but is not a valid Telegram update returns <c>400 Bad Request</c>.
+    /// When the queue is full under <see cref="WebhookQueueFullPolicy.Reject"/>, it returns
+    /// <c>429 Too Many Requests</c> with a <c>Retry-After</c> header so Telegram redelivers the update.
+    /// While the service is stopping, it returns <c>503 Service Unavailable</c>.
     /// </remarks>
     [HttpPost(WebhookControllerConstants.TelegramRoute)]
     [Consumes(WebhookControllerConstants.JsonMediaType)]
@@ -60,10 +62,15 @@ public sealed class WebhookController : ControllerBase, IWebhookController
                 WebhookControllerConstants.RequestBodyTooLargeMessage);
         }
 
-        string body;
-        using (var reader = new System.IO.StreamReader(Request.Body))
+        var body = await ReadBodyWithLimitAsync(_webhookService.Options.MaxRequestBodySize, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (body is null)
         {
-            body = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            _logger.LogWarning(WebhookControllerConstants.RequestBodyStreamTooLargeLogMessage,
+                _webhookService.Options.MaxRequestBodySize);
+            return StatusCode(WebhookControllerConstants.PayloadTooLargeStatusCode,
+                WebhookControllerConstants.RequestBodyTooLargeMessage);
         }
 
         if (string.IsNullOrWhiteSpace(body))
@@ -79,14 +86,22 @@ public sealed class WebhookController : ControllerBase, IWebhookController
 
         _logger.LogDebug(WebhookControllerConstants.ValidatingSecretTokenLogMessage);
 
-        var update = await _webhookService.ParseAndValidateAsync(body, secretToken, cancellationToken)
+        var (status, update) = await _webhookService
+            .ParseAndValidateWithStatusAsync(body, secretToken, cancellationToken)
             .ConfigureAwait(false);
 
-        if (update is null)
+        if (status == WebhookParseStatus.InvalidSecretToken)
         {
-            // ParseAndValidateAsync already logged the reason (invalid signature or parse failure)
+            // ParseAndValidateWithStatusAsync already logged the reason
             _logger.LogWarning(WebhookControllerConstants.ValidationFailedLogMessage);
             return Unauthorized();
+        }
+
+        if (status != WebhookParseStatus.Valid || update is null)
+        {
+            // The secret token was valid, so Telegram must not retry this payload as an auth failure
+            _logger.LogWarning(WebhookControllerConstants.MalformedPayloadLogMessage);
+            return BadRequest(WebhookControllerConstants.MalformedPayloadMessage);
         }
 
         _logger.LogInformation(
@@ -101,6 +116,34 @@ public sealed class WebhookController : ControllerBase, IWebhookController
             WebhookEnqueueResult.Rejected => QueueFull(),
             _ => ServiceStopping()
         };
+    }
+
+    /// <summary>
+    /// Reads the request body into memory, stopping as soon as it grows past <paramref name="maxSize"/> bytes.
+    /// This bounds memory use for chunked requests that carry no <c>Content-Length</c>.
+    /// </summary>
+    /// <param name="maxSize">The largest body, in bytes, that is accepted.</param>
+    /// <param name="cancellationToken">Propagates notification that the operation should be cancelled.</param>
+    /// <returns>The body as text, or <see langword="null"/> if it is larger than <paramref name="maxSize"/>.</returns>
+    private async Task<string?> ReadBodyWithLimitAsync(long maxSize, CancellationToken cancellationToken)
+    {
+        using var buffer = new System.IO.MemoryStream();
+        var chunk = new byte[WebhookControllerConstants.ReadChunkSizeBytes];
+
+        int bytesRead;
+        while ((bytesRead = await Request.Body.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + bytesRead > maxSize)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, bytesRead);
+        }
+
+        buffer.Position = 0;
+        using var reader = new System.IO.StreamReader(buffer);
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
