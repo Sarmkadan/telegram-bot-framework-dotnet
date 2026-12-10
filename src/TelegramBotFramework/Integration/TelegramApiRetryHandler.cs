@@ -76,6 +76,7 @@ internal sealed class TelegramApiRetryHandler
                 if (response.StatusCode == HttpStatusCode.TooManyRequests && _options.RetryOnRateLimited)
                 {
                     var retryAfter = await GetRetryAfterFromResponseAsync(response).ConfigureAwait(false);
+                    response.Dispose();
                     _logger.LogWarning(
                         "Telegram API rate limited (429) for method {MethodName}. URL: {RedactedUrl}. Retry after {RetryAfter} seconds",
                         methodName,
@@ -101,6 +102,8 @@ internal sealed class TelegramApiRetryHandler
                         response.StatusCode,
                         methodName,
                         redactedUrl);
+
+                    response.Dispose();
 
                     if (attempt <= _options.MaxRetryAttempts)
                     {
@@ -133,6 +136,7 @@ internal sealed class TelegramApiRetryHandler
 
                     if (attempt <= _options.MaxRetryAttempts)
                     {
+                        response.Dispose();
                         await DelayWithRetryAfterAsync(null, delay, cancellationToken).ConfigureAwait(false);
                         delay = Math.Min(delay * 2, _options.MaxDelayMilliseconds);
                         continue;
@@ -163,6 +167,12 @@ internal sealed class TelegramApiRetryHandler
             }
             catch (TaskCanceledException ex) when (_options.RetryOnNetworkErrors)
             {
+                // A timed-out non-idempotent request may already have been processed by Telegram; do not resend it.
+                if (!isIdempotent)
+                {
+                    throw;
+                }
+
                 lastException = ex;
                 _logger.LogWarning(
                     ex,
@@ -236,6 +246,7 @@ internal sealed class TelegramApiRetryHandler
                 if (response.StatusCode == HttpStatusCode.TooManyRequests && _options.RetryOnRateLimited)
                 {
                     var retryAfter = await GetRetryAfterFromResponseAsync(response).ConfigureAwait(false);
+                    response.Dispose();
                     _logger.LogWarning(
                         "Telegram API rate limited (429) for method {MethodName}. URL: {RedactedUrl}. Retry after {RetryAfter} seconds",
                         methodName,
@@ -261,6 +272,8 @@ internal sealed class TelegramApiRetryHandler
                         response.StatusCode,
                         methodName,
                         redactedUrl);
+
+                    response.Dispose();
 
                     if (attempt <= _options.MaxRetryAttempts)
                     {
@@ -343,7 +356,7 @@ internal sealed class TelegramApiRetryHandler
         {
             if (response.Headers.RetryAfter.Delta.HasValue)
             {
-                return (int)response.Headers.RetryAfter.Delta.Value.TotalSeconds;
+                return (int)Math.Ceiling(response.Headers.RetryAfter.Delta.Value.TotalSeconds);
             }
 
             if (response.Headers.RetryAfter.Date.HasValue)
@@ -352,7 +365,7 @@ internal sealed class TelegramApiRetryHandler
                 var retryAfterDate = response.Headers.RetryAfter.Date.Value;
                 if (retryAfterDate > now)
                 {
-                    return (int)(retryAfterDate - now).TotalSeconds;
+                    return (int)Math.Ceiling((retryAfterDate - now).TotalSeconds);
                 }
             }
         }
@@ -371,13 +384,16 @@ internal sealed class TelegramApiRetryHandler
 
     private async Task DelayWithRetryAfterAsync(int? retryAfterSeconds, int baseDelayMilliseconds, CancellationToken cancellationToken)
     {
-        var delayMilliseconds = retryAfterSeconds.HasValue && retryAfterSeconds.Value > 0
-            ? retryAfterSeconds.Value * 1000
+        // Telegram's retry_after is a hard floor: retrying earlier just earns another 429.
+        // Only positive jitter (1.0x to 1.5x) is applied on top of it.
+        // Without retry_after, the base delay gets jitter between 0.5x and 1.5x.
+        var hasRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value > 0;
+        var delayMilliseconds = hasRetryAfter
+            ? retryAfterSeconds!.Value * 1000
             : baseDelayMilliseconds;
-
-        // Apply jitter: random delay between 0.5x and 1.5x the base delay
-        var random = new Random();
-        var jitterFactor = 0.5 + random.NextDouble();
+        var jitterFactor = hasRetryAfter
+            ? 1.0 + (0.5 * Random.Shared.NextDouble())
+            : 0.5 + Random.Shared.NextDouble();
         var totalDelay = (int)(delayMilliseconds * jitterFactor);
 
         _logger.LogDebug("Waiting {DelayMs}ms before retry (jitter factor: {JitterFactor:F2})", totalDelay, jitterFactor);
