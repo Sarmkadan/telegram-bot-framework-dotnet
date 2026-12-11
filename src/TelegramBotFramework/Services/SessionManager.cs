@@ -47,6 +47,7 @@ public sealed class SessionManager : ISessionManager
     private readonly TimeSpan _inactivityThreshold;
     private readonly ConcurrentDictionary<long, string> _activeUserSessions = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastActivity = new();
+    private readonly SemaphoreSlim _acquireGate = new(1, 1);
     private bool _disposed;
 
     /// <inheritdoc />
@@ -76,29 +77,38 @@ public sealed class SessionManager : ISessionManager
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_activeUserSessions.TryGetValue(userId, out var existingSessionId))
+        // Serialize lookup-or-create so concurrent callers for one user cannot each create a session.
+        await _acquireGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var existing = await _sessionService.GetSessionAsync(existingSessionId, cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
+            if (_activeUserSessions.TryGetValue(userId, out var existingSessionId))
             {
-                _lastActivity[existingSessionId] = DateTime.UtcNow;
-                await _sessionService.RecordSessionActivityAsync(existingSessionId, cancellationToken).ConfigureAwait(false);
-                _logger.LogDebug("Reusing session {SessionId} for user {UserId}", existingSessionId, userId);
-                return existing;
+                var existing = await _sessionService.GetSessionAsync(existingSessionId, cancellationToken).ConfigureAwait(false);
+                if (existing is not null)
+                {
+                    _lastActivity[existingSessionId] = DateTime.UtcNow;
+                    await _sessionService.RecordSessionActivityAsync(existingSessionId, cancellationToken).ConfigureAwait(false);
+                    _logger.LogDebug("Reusing session {SessionId} for user {UserId}", existingSessionId, userId);
+                    return existing;
+                }
+
+                _activeUserSessions.TryRemove(userId, out _);
+                _lastActivity.TryRemove(existingSessionId, out _);
             }
 
-            _activeUserSessions.TryRemove(userId, out _);
-            _lastActivity.TryRemove(existingSessionId, out _);
+            var session = await _sessionService.GetActiveSessionAsync(userId, cancellationToken).ConfigureAwait(false)
+                          ?? await _sessionService.CreateSessionAsync(userId, chatId, cancellationToken).ConfigureAwait(false);
+
+            _activeUserSessions[userId] = session.SessionId;
+            _lastActivity[session.SessionId] = DateTime.UtcNow;
+
+            _logger.LogInformation("Acquired session {SessionId} for user {UserId}", session.SessionId, userId);
+            return session;
         }
-
-        var session = await _sessionService.GetActiveSessionAsync(userId, cancellationToken).ConfigureAwait(false)
-                      ?? await _sessionService.CreateSessionAsync(userId, chatId, cancellationToken).ConfigureAwait(false);
-
-        _activeUserSessions[userId] = session.SessionId;
-        _lastActivity[session.SessionId] = DateTime.UtcNow;
-
-        _logger.LogInformation("Acquired session {SessionId} for user {UserId}", session.SessionId, userId);
-        return session;
+        finally
+        {
+            _acquireGate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -114,7 +124,7 @@ public sealed class SessionManager : ISessionManager
             return;
         }
 
-        _activeUserSessions.TryRemove(session.UserId, out _);
+        _activeUserSessions.TryRemove(new KeyValuePair<long, string>(session.UserId, sessionId));
         _lastActivity.TryRemove(sessionId, out _);
 
         await _sessionService.CloseSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
@@ -161,5 +171,6 @@ public sealed class SessionManager : ISessionManager
         _disposed = true;
         _activeUserSessions.Clear();
         _lastActivity.Clear();
+        _acquireGate.Dispose();
     }
 }
