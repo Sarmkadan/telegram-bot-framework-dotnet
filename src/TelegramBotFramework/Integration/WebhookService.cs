@@ -291,6 +291,7 @@ public sealed class WebhookService : IWebhookService, IHostedService
             }
 
             _workers.Clear();
+            _workerCancellation?.Dispose();
             _workerCancellation = null;
         }
     }
